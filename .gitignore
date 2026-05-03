@@ -1,0 +1,50 @@
+# 数据集
+exp/dataset/
+*.csv
+*.npy
+*.hdf5
+*.h5
+*.mat
+*.sdf
+
+# 编译产物
+paper/**/*.pdf
+paper/**/*.aux
+paper/**/*.log
+paper/**/*.out
+paper/**/*.bbl
+paper/**/*.blg
+paper/**/*.synctex.gz
+
+# 临时文件
+__pycache__/
+*.pyc
+.cache/
+*.tmp
+.eggs/
+*.egg-info/
+
+# 环境
+.conda/
+venv/
+.env
+
+# 二进制（除非是关键结果图）
+*.png
+*.jpg
+*.jpeg
+!exp/results/*_final.png
+!paper/*/figures/*.png
+
+# 大文件
+*.zip
+*.tar.gz
+*.7z
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db

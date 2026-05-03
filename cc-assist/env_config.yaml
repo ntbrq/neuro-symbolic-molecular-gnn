@@ -1,0 +1,48 @@
+# 环境配置文件
+# 最后更新：2026-05-03
+
+runtime:
+  conda_env: "neusym-mol"
+  python_version: "3.10"
+  platform: "Colab/Kaggle (CPU only)"
+
+tools:
+  git:
+    enabled: true
+    default_branch: "main"
+
+dependencies:
+  pip:
+    - "torch>=2.0"
+    - "torch-geometric>=2.4"
+    - "rdkit>=2023.9"
+    - "scikit-learn>=1.3"
+    - "numpy>=1.24"
+    - "pandas>=2.0"
+    - "matplotlib>=3.7"
+    - "tqdm>=4.65"
+
+paths:
+  data_dir: "./exp/dataset"
+  results_dir: "./exp/results"
+  paper_dir: "./paper"
+
+datasets:
+  - name: "BBBP"
+    source: "MoleculeNet/ogb"
+    samples: 2036
+    task: "binary classification"
+  - name: "Tox21"
+    source: "MoleculeNet/ogb"
+    samples: 7831
+    task: "multi-label binary"
+  - name: "SIDER"
+    source: "MoleculeNet/ogb"
+    samples: 1427
+    task: "multi-label binary"
+
+compute:
+  gpu: "none (Colab/Kaggle free tier)"
+  max_epochs: 100
+  batch_size: 64
+  cv_folds: 5
