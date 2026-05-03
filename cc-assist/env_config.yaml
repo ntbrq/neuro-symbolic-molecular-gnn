@@ -13,14 +13,14 @@ tools:
 
 dependencies:
   pip:
-    - "torch>=2.0"
-    - "torch-geometric>=2.4"
-    - "rdkit>=2023.9"
-    - "scikit-learn>=1.3"
-    - "numpy>=1.24"
-    - "pandas>=2.0"
-    - "matplotlib>=3.7"
-    - "tqdm>=4.65"
+    - "torch==2.11.0+cpu"
+    - "torch-geometric==2.7.0"
+    - "rdkit==2026.03.1"
+    - "scikit-learn==1.7.2"
+    - "numpy==2.2.6"
+    - "pandas==2.3.3"
+    - "matplotlib==3.10.9"
+    - "tqdm==4.67.3"
 
 paths:
   data_dir: "./exp/dataset"

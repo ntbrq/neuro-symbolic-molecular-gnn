@@ -1,0 +1,44 @@
+{
+  "rule_postprocess_gin_sider": {
+    "dataset": "sider",
+    "model": "gin",
+    "method": "rule_postprocess",
+    "penalty_weight": 0.3,
+    "raw_mean_auc": 0.5773965147838032,
+    "corrected_mean_auc": 0.5522261034893241,
+    "mean_improvement": -0.025170411294479056,
+    "folds": [
+      {
+        "fold": 0,
+        "raw_auc": 0.5960142854987274,
+        "corrected_auc": 0.5883315125194184,
+        "improvement": -0.007682772979308972
+      },
+      {
+        "fold": 1,
+        "raw_auc": 0.5523869139838865,
+        "corrected_auc": 0.5206900071386773,
+        "improvement": -0.031696906845209205
+      },
+      {
+        "fold": 2,
+        "raw_auc": 0.6072947369574594,
+        "corrected_auc": 0.5521451278559711,
+        "improvement": -0.05514960910148825
+      },
+      {
+        "fold": 3,
+        "raw_auc": 0.5658933499057134,
+        "corrected_auc": 0.538424393902023,
+        "improvement": -0.02746895600369037
+      },
+      {
+        "fold": 4,
+        "raw_auc": 0.5653932875732289,
+        "corrected_auc": 0.5615394760305309,
+        "improvement": -0.003853811542698038
+      }
+    ],
+    "time_sec": 99.70974063873291
+  }
+}

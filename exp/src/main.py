@@ -1,12 +1,4 @@
-"""主实验入口：基线、规则融合、消融实验（优化版）
-
-优化策略：
-1. PyTorch多线程（利用全部CPU核心）
-2. 数据集缓存（加载一次复用）
-3. torch.compile() 加速模型
-4. 规则预计算（一次计算全局共享）
-5. 多进程并行折交叉验证
-"""
+"""主实验入口：基线、规则融合、消融实验"""
 
 import os
 import sys
@@ -15,10 +7,12 @@ import argparse
 import time
 import numpy as np
 import torch
+from functools import partial
 
-# 利用全部CPU核心
+# 利用全部CPU核心 + 禁用输出缓冲
 torch.set_num_threads(os.cpu_count() or 8)
 torch.set_num_interop_threads(1)
+print = partial(print, flush=True)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -28,63 +22,19 @@ from rules import ChemicalRuleChecker
 from rule_fusion import RulePostProcess
 from trainer import Trainer
 from sklearn.metrics import roc_auc_score
-from concurrent.futures import ProcessPoolExecutor, as_completed
-import multiprocessing as mp
 
-
-# ============ 全局数据集缓存 ============
 _dataset_cache = {}
 
 
 def get_cached_dataset(dataset_key: str):
-    """缓存数据集，避免重复下载/处理"""
     if dataset_key not in _dataset_cache:
         dataset, config = load_dataset(dataset_key)
         _dataset_cache[dataset_key] = (dataset, config)
     return _dataset_cache[dataset_key]
 
 
-# ============ 单折训练函数（可并行） ============
-
-def _train_one_fold(args: tuple) -> dict:
-    """训练单个折，用于多进程并行"""
-    fold_idx, train_idx, val_idx, dataset_key, model_name, hidden, num_layers, epochs, batch_size, task_type, seed = args
-
-    torch.set_num_threads(max(1, (os.cpu_count() or 4) // 2))
-
-    dataset, config = get_cached_dataset(dataset_key)
-    train_loader, val_loader = get_dataloaders(dataset, train_idx, val_idx, batch_size)
-    in_channels = dataset[0].x.shape[1]
-    num_classes = config["num_tasks"]
-
-    model = build_model(model_name, in_channels=in_channels,
-                        num_classes=num_classes, hidden_channels=hidden,
-                        num_layers=num_layers)
-
-    # torch.compile加速（PyTorch 2.0+）
-    try:
-        model = torch.compile(model, mode="reduce-overhead")
-    except Exception:
-        pass  # 不支持则跳过
-
-    trainer = Trainer(model, task_type=task_type)
-    result = trainer.fit(train_loader, val_loader, epochs=epochs, verbose=False)
-    val_metrics = trainer.evaluate(val_loader)
-
-    return {
-        "fold": fold_idx,
-        "best_auc": result["best_auc"],
-        "best_epoch": result["best_epoch"],
-        "val_metrics": val_metrics,
-    }
-
-
-# ============ 实验函数 ============
-
-def run_baseline(dataset_key: str, model_name: str = "gin",
-                 n_folds: int = 5, epochs: int = 100, hidden: int = 64,
-                 num_layers: int = 3, batch_size: int = 64, seed: int = 42) -> dict:
-    """运行基线GNN实验（并行折）"""
+def run_baseline(dataset_key, model_name="gin", n_folds=5, epochs=100,
+                 hidden=64, num_layers=3, batch_size=64, seed=42):
     t0 = time.time()
     print(f"\n{'='*60}")
     print(f"基线实验: {model_name.upper()} on {dataset_key.upper()}")
@@ -93,53 +43,43 @@ def run_baseline(dataset_key: str, model_name: str = "gin",
     dataset, config = get_cached_dataset(dataset_key)
     folds = create_kfold_splits(dataset, n_folds, seed)
 
-    # 构造参数列表
-    task_args = [
-        (fold_idx, train_idx, val_idx, dataset_key, model_name,
-         hidden, num_layers, epochs, batch_size, config["task_type"], seed)
-        for fold_idx, (train_idx, val_idx) in enumerate(folds)
-    ]
-
-    # 并行执行各折
     fold_results = []
-    max_workers = min(n_folds, max(1, (os.cpu_count() or 4) // 2))
-    with ProcessPoolExecutor(max_workers=max_workers) as executor:
-        futures = {executor.submit(_train_one_fold, a): a[0] for a in task_args}
-        for future in as_completed(futures):
-            r = future.result()
-            fold_results.append(r)
-            print(f"  Fold {r['fold']+1}: AUC={r['best_auc']:.4f} @ epoch {r['best_epoch']}")
+    for fold_idx, (train_idx, val_idx) in enumerate(folds):
+        train_loader, val_loader = get_dataloaders(dataset, train_idx, val_idx, batch_size)
+        in_channels = dataset[0].x.shape[1]
+        model = build_model(model_name, in_channels=in_channels,
+                            num_classes=config["num_tasks"], hidden_channels=hidden,
+                            num_layers=num_layers)
+        trainer = Trainer(model, task_type=config["task_type"])
+        result = trainer.fit(train_loader, val_loader, epochs=epochs, verbose=False)
+        val_metrics = trainer.evaluate(val_loader)
 
-    fold_results.sort(key=lambda x: x["fold"])
+        fold_results.append({
+            "fold": fold_idx, "best_auc": result["best_auc"],
+            "best_epoch": result["best_epoch"], "val_metrics": val_metrics,
+        })
+        print(f"  Fold {fold_idx+1}/{n_folds}: AUC={result['best_auc']:.4f} @ epoch {result['best_epoch']}")
+
     aucs = [r["best_auc"] for r in fold_results]
-
     summary = {
-        "dataset": dataset_key,
-        "model": model_name,
-        "mean_auc": float(np.mean(aucs)),
-        "std_auc": float(np.std(aucs)),
-        "folds": fold_results,
-        "time_sec": time.time() - t0,
+        "dataset": dataset_key, "model": model_name,
+        "mean_auc": float(np.mean(aucs)), "std_auc": float(np.std(aucs)),
+        "folds": fold_results, "time_sec": time.time() - t0,
     }
     print(f"\n>> {model_name.upper()} on {dataset_key.upper()}: "
           f"{np.mean(aucs):.4f} +/- {np.std(aucs):.4f} ({summary['time_sec']:.1f}s)")
-
     return summary
 
 
-def run_rule_postprocess(dataset_key: str, model_name: str = "gin",
-                         n_folds: int = 5, epochs: int = 100, hidden: int = 64,
-                         penalty_weight: float = 0.3, seed: int = 42,
-                         violation_matrix: np.ndarray = None,
-                         smiles_list: list = None) -> dict:
-    """运行方案①：后处理修正"""
+def run_rule_postprocess(dataset_key, model_name="gin", n_folds=5, epochs=100,
+                         hidden=64, penalty_weight=0.3, seed=42,
+                         violation_matrix=None, smiles_list=None):
     t0 = time.time()
     print(f"\n{'='*60}")
     print(f"规则后处理: {model_name.upper()} + RulePostProcess on {dataset_key.upper()}")
     print(f"{'='*60}")
 
     dataset, config = get_cached_dataset(dataset_key)
-
     if smiles_list is None:
         smiles_list = get_smiles_list(dataset)
     if violation_matrix is None:
@@ -156,10 +96,6 @@ def run_rule_postprocess(dataset_key: str, model_name: str = "gin",
         in_channels = dataset[0].x.shape[1]
         model = build_model(model_name, in_channels=in_channels,
                             num_classes=config["num_tasks"], hidden_channels=hidden)
-        try:
-            model = torch.compile(model, mode="reduce-overhead")
-        except Exception:
-            pass
         trainer = Trainer(model, task_type=config["task_type"])
         trainer.fit(train_loader, val_loader, epochs=epochs, verbose=False)
 
@@ -171,16 +107,30 @@ def run_rule_postprocess(dataset_key: str, model_name: str = "gin",
                 all_preds.append(torch.sigmoid(out).cpu().numpy())
                 all_labels.append(batch.y.cpu().numpy())
 
-        raw_preds = np.concatenate(all_preds, axis=0).squeeze()
-        labels = np.concatenate(all_labels, axis=0).squeeze()
+        raw_preds = np.concatenate(all_preds, axis=0)
+        labels = np.concatenate(all_labels, axis=0)
         corrected_preds = post_processor.correct(raw_preds, violation_matrix[val_idx])
 
         mask = ~np.isnan(labels)
-        if mask.sum() > 0 and len(np.unique(labels[mask])) > 1:
-            raw_auc = roc_auc_score(labels[mask], raw_preds[mask])
-            corrected_auc = roc_auc_score(labels[mask], corrected_preds[mask])
+        if raw_preds.ndim == 1:
+            # 二分类
+            if mask.sum() > 0 and len(np.unique(labels[mask])) > 1:
+                raw_auc = roc_auc_score(labels[mask], raw_preds[mask])
+                corrected_auc = roc_auc_score(labels[mask], corrected_preds[mask])
+            else:
+                raw_auc = corrected_auc = 0.5
         else:
-            raw_auc = corrected_auc = 0.5
+            # 多标签：逐任务计算AUC再平均
+            raw_aucs_list, corr_aucs_list = [], []
+            for task_idx in range(raw_preds.shape[1]):
+                task_mask = ~np.isnan(labels[:, task_idx])
+                if task_mask.sum() > 0 and len(np.unique(labels[task_mask, task_idx])) > 1:
+                    raw_aucs_list.append(roc_auc_score(labels[task_mask, task_idx],
+                                                       raw_preds[task_mask, task_idx]))
+                    corr_aucs_list.append(roc_auc_score(labels[task_mask, task_idx],
+                                                        corrected_preds[task_mask, task_idx]))
+            raw_auc = np.mean(raw_aucs_list) if raw_aucs_list else 0.5
+            corrected_auc = np.mean(corr_aucs_list) if corr_aucs_list else 0.5
 
         fold_results.append({
             "fold": fold_idx, "raw_auc": float(raw_auc),
@@ -205,10 +155,8 @@ def run_rule_postprocess(dataset_key: str, model_name: str = "gin",
     return summary
 
 
-def run_ablation(dataset_key: str, model_name: str = "gin",
-                 n_folds: int = 5, epochs: int = 100, hidden: int = 64,
-                 seed: int = 42) -> dict:
-    """消融实验：逐条移除规则"""
+def run_ablation(dataset_key, model_name="gin", n_folds=5, epochs=100,
+                 hidden=64, seed=42):
     t0 = time.time()
     print(f"\n{'='*60}")
     print(f"消融实验: {model_name.upper()} on {dataset_key.upper()}")
@@ -223,7 +171,6 @@ def run_ablation(dataset_key: str, model_name: str = "gin",
     violation_matrix = 1.0 - rule_matrix
     rule_names = checker.rule_names
 
-    # 全规则基线
     print("\n[全规则]")
     full_result = run_rule_postprocess(dataset_key, model_name, n_folds, epochs,
                                        hidden=hidden, seed=seed,
@@ -231,10 +178,8 @@ def run_ablation(dataset_key: str, model_name: str = "gin",
                                        smiles_list=smiles_list)
     results = {"all_rules": full_result["corrected_mean_auc"]}
 
-    # 逐条移除
     for rule_idx, rule_name in enumerate(rule_names):
         print(f"\n[移除 {rule_name}]")
-        # 构造移除该规则后的违反矩阵
         partial_violation = np.delete(violation_matrix, rule_idx, axis=1)
 
         fold_aucs = []
@@ -254,20 +199,27 @@ def run_ablation(dataset_key: str, model_name: str = "gin",
                     all_preds.append(torch.sigmoid(out).cpu().numpy())
                     all_labels.append(batch.y.cpu().numpy())
 
-            raw_preds = np.concatenate(all_preds, axis=0).squeeze()
-            labels = np.concatenate(all_labels, axis=0).squeeze()
+            raw_preds = np.concatenate(all_preds, axis=0)
+            labels = np.concatenate(all_labels, axis=0)
 
-            # 用剩余规则修正
             post = RulePostProcess(penalty_weight=0.3)
             post.hard_rules = [i for i in range(len(rule_names) - 1)
                                if i != rule_idx and i in [4, 6]]
             corrected = post.correct(raw_preds, partial_violation[val_idx])
 
-            mask = ~np.isnan(labels)
-            if mask.sum() > 0 and len(np.unique(labels[mask])) > 1:
-                auc = roc_auc_score(labels[mask], corrected[mask])
+            if raw_preds.ndim == 1:
+                mask = ~np.isnan(labels)
+                if mask.sum() > 0 and len(np.unique(labels[mask])) > 1:
+                    auc = roc_auc_score(labels[mask], corrected[mask])
+                else:
+                    auc = 0.5
             else:
-                auc = 0.5
+                task_aucs = []
+                for t in range(raw_preds.shape[1]):
+                    tm = ~np.isnan(labels[:, t])
+                    if tm.sum() > 0 and len(np.unique(labels[tm, t])) > 1:
+                        task_aucs.append(roc_auc_score(labels[tm, t], corrected[tm, t]))
+                auc = np.mean(task_aucs) if task_aucs else 0.5
             fold_aucs.append(auc)
 
         results[f"without_{rule_name}"] = float(np.mean(fold_aucs))
@@ -278,11 +230,11 @@ def run_ablation(dataset_key: str, model_name: str = "gin",
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Neuro-Symbolic Molecular GNN Experiments")
+    parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=["baseline", "rule_fusion", "ablation", "all"],
-                        default="all", help="Experiment mode")
-    parser.add_argument("--dataset", default="all", help="Dataset: bbbp, tox21, sider, or all")
-    parser.add_argument("--model", default="gin", help="GNN backbone: gcn, gin, gat")
+                        default="all")
+    parser.add_argument("--dataset", default="all")
+    parser.add_argument("--model", default="gin")
     parser.add_argument("--epochs", type=int, default=50)
     parser.add_argument("--hidden", type=int, default=64)
     parser.add_argument("--folds", type=int, default=5)
@@ -347,5 +299,4 @@ def main():
 
 
 if __name__ == "__main__":
-    mp.freeze_support()
     main()

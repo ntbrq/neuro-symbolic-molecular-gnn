@@ -26,7 +26,7 @@ class RulePostProcess:
         """对预测进行规则修正
 
         Args:
-            predictions: (n,) 原始预测概率
+            predictions: (n,) or (n, tasks) 原始预测概率
             rule_violations: (n, n_rules) 规则违反矩阵（1=违反）
 
         Returns:
@@ -38,7 +38,11 @@ class RulePostProcess:
             penalty = self.penalty_weight * np.sum(
                 rule_violations[violation_mask][:, self.hard_rules], axis=1
             )
-            corrected[violation_mask] -= penalty
+            # 处理多标签情况：penalty是(n_viol,)，corrected可能是(n_viol, tasks)
+            if corrected.ndim == 1:
+                corrected[violation_mask] -= penalty
+            else:
+                corrected[violation_mask] -= penalty[:, np.newaxis]
         return np.clip(corrected, 0, 1)
 
 
