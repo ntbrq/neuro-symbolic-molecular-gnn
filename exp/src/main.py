@@ -16,10 +16,10 @@ print = partial(print, flush=True)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from data_loader import load_dataset, get_smiles_list, create_kfold_splits, get_dataloaders
+from data_loader import load_dataset, get_smiles_list, create_kfold_splits, get_dataloaders, inject_rule_features, get_rule_dataloaders
 from models import build_model
 from rules import ChemicalRuleChecker
-from rule_fusion import RulePostProcess
+from rule_fusion import RulePostProcess, build_rule_model
 from trainer import Trainer
 from sklearn.metrics import roc_auc_score
 
@@ -229,10 +229,133 @@ def run_ablation(dataset_key, model_name="gin", n_folds=5, epochs=100,
             "time_sec": time.time() - t0}
 
 
+def run_rule_guided(dataset_key, model_name="rule_gin", n_folds=5, epochs=100,
+                    hidden=64, num_layers=3, batch_size=64, seed=42):
+    """方案②：规则引导GNN（端到端训练）"""
+    t0 = time.time()
+    print(f"\n{'='*60}")
+    print(f"规则引导GNN: {model_name.upper()} on {dataset_key.upper()}")
+    print(f"{'='*60}")
+
+    dataset, config = get_cached_dataset(dataset_key)
+    smiles_list = get_smiles_list(dataset)
+
+    # 预计算规则特征并注入数据集
+    checker = ChemicalRuleChecker()
+    rule_matrix = checker.compute_all_rules(smiles_list)
+    inject_rule_features(dataset, rule_matrix)
+    num_rules = rule_matrix.shape[1]
+
+    folds = create_kfold_splits(dataset, n_folds, seed)
+
+    fold_results = []
+    for fold_idx, (train_idx, val_idx) in enumerate(folds):
+        train_loader, val_loader = get_rule_dataloaders(dataset, train_idx, val_idx, batch_size)
+        in_channels = dataset[0].x.shape[1]
+        num_classes = config["num_tasks"]
+
+        model = build_rule_model(model_name, in_channels=in_channels,
+                                 num_rules=num_rules, num_classes=num_classes,
+                                 hidden_channels=hidden, num_layers=num_layers)
+
+        optimizer = torch.optim.Adam(model.parameters(), lr=1e-3, weight_decay=1e-5)
+        criterion = torch.nn.BCEWithLogitsLoss()
+
+        best_auc = 0
+        best_epoch = 0
+        best_state = None
+        no_improve = 0
+
+        for epoch in range(epochs):
+            # 训练
+            model.train()
+            total_loss = 0
+            n_batches = 0
+            for batch in train_loader:
+                optimizer.zero_grad()
+                # rule_features在DataLoader中被PyG按节点拼接了，需要重新聚合为图级
+                batch_size = batch.batch.max().item() + 1
+                rf = batch.rule_features.view(batch_size, -1)
+                out = model(batch.x.float(), batch.edge_index, batch.batch, rf)
+                y = batch.y.float()
+                mask = ~torch.isnan(y.squeeze()) if y.dim() == 1 else ~torch.isnan(y)
+                if mask.sum() == 0:
+                    continue
+                if y.dim() == 1:
+                    loss = criterion(out[mask].squeeze(), y.squeeze()[mask])
+                else:
+                    loss = criterion(out[mask], y[mask])
+                loss.backward()
+                optimizer.step()
+                total_loss += loss.item()
+                n_batches += 1
+
+            # 验证
+            model.eval()
+            all_preds, all_labels = [], []
+            with torch.no_grad():
+                for batch in val_loader:
+                    batch_size_v = batch.batch.max().item() + 1
+                    rf_v = batch.rule_features.view(batch_size_v, -1)
+                    out = model(batch.x.float(), batch.edge_index, batch.batch, rf_v)
+                    pred = torch.sigmoid(out).cpu().numpy()
+                    all_preds.append(pred)
+                    all_labels.append(batch.y.cpu().numpy())
+
+            preds = np.concatenate(all_preds, axis=0)
+            labels = np.concatenate(all_labels, axis=0)
+
+            # 计算AUC
+            if preds.ndim == 1:
+                mask = ~np.isnan(labels)
+                if mask.sum() > 0 and len(np.unique(labels[mask])) > 1:
+                    auc = roc_auc_score(labels[mask], preds[mask])
+                else:
+                    auc = 0.5
+            else:
+                task_aucs = []
+                for t in range(preds.shape[1]):
+                    tm = ~np.isnan(labels[:, t])
+                    if tm.sum() > 0 and len(np.unique(labels[tm, t])) > 1:
+                        task_aucs.append(roc_auc_score(labels[tm, t], preds[tm, t]))
+                auc = np.mean(task_aucs) if task_aucs else 0.5
+
+            if auc > best_auc:
+                best_auc = auc
+                best_epoch = epoch
+                best_state = {k: v.cpu().clone() for k, v in model.state_dict().items()}
+                no_improve = 0
+            else:
+                no_improve += 1
+
+            if no_improve >= 20:
+                break
+
+        if best_state:
+            model.load_state_dict(best_state)
+
+        fold_results.append({
+            "fold": fold_idx, "best_auc": float(best_auc),
+            "best_epoch": best_epoch,
+        })
+        print(f"  Fold {fold_idx+1}/{n_folds}: AUC={best_auc:.4f} @ epoch {best_epoch}")
+
+    aucs = [r["best_auc"] for r in fold_results]
+    summary = {
+        "dataset": dataset_key, "model": model_name,
+        "method": "rule_guided_e2e",
+        "mean_auc": float(np.mean(aucs)), "std_auc": float(np.std(aucs)),
+        "folds": fold_results, "time_sec": time.time() - t0,
+    }
+    print(f"\n>> {model_name.upper()} on {dataset_key.upper()}: "
+          f"{np.mean(aucs):.4f} +/- {np.std(aucs):.4f} ({summary['time_sec']:.1f}s)")
+    return summary
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--mode", choices=["baseline", "rule_fusion", "ablation", "all"],
-                        default="all")
+    parser.add_argument("--mode", choices=["baseline", "rule_fusion", "rule_guided",
+                                            "ablation", "all"], default="all")
     parser.add_argument("--dataset", default="all")
     parser.add_argument("--model", default="gin")
     parser.add_argument("--epochs", type=int, default=50)
@@ -277,6 +400,15 @@ def main():
             all_results[f"rule_postprocess_{args.model}_{ds}"] = result
         with open("./exp/results/rule_fusion_results.json", "w") as f:
             json.dump({k: v for k, v in all_results.items() if "rule" in k},
+                      f, indent=2, default=str)
+
+    if args.mode in ["rule_guided", "all"]:
+        for ds in datasets:
+            result = run_rule_guided(ds, "rule_gin", args.folds, args.epochs,
+                                     args.hidden, seed=args.seed)
+            all_results[f"rule_guided_gin_{ds}"] = result
+        with open("./exp/results/rule_guided_results.json", "w") as f:
+            json.dump({k: v for k, v in all_results.items() if "rule_guided" in k},
                       f, indent=2, default=str)
 
     if args.mode in ["ablation", "all"]:

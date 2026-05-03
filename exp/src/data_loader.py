@@ -95,3 +95,31 @@ def get_dataloaders(dataset, train_idx: list, val_idx: list, batch_size: int = 6
     val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False)
 
     return train_loader, val_loader
+
+
+def inject_rule_features(dataset, rule_matrix: np.ndarray):
+    """将规则特征注入数据集（PyG MoleculeNet返回拷贝，需用data对象存储全局引用）"""
+    dataset._rule_matrix = torch.tensor(rule_matrix, dtype=torch.float32)
+
+
+def get_rule_dataloaders(dataset, train_idx, val_idx, batch_size=64):
+    """创建带规则特征的DataLoader
+
+    PyG MoleculeNet的dataset[i]返回拷贝，所以需要预先把数据提取出来并注入规则特征。
+    """
+    rule_matrix = dataset._rule_matrix
+
+    def _make_data_list(indices):
+        data_list = []
+        for i in indices:
+            data = dataset[i]
+            data.rule_features = rule_matrix[i]
+            data_list.append(data)
+        return data_list
+
+    train_list = _make_data_list(train_idx)
+    val_list = _make_data_list(val_idx)
+
+    train_loader = DataLoader(train_list, batch_size=batch_size, shuffle=True)
+    val_loader = DataLoader(val_list, batch_size=batch_size, shuffle=False)
+    return train_loader, val_loader
