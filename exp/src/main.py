@@ -352,10 +352,124 @@ def run_rule_guided(dataset_key, model_name="rule_gin", n_folds=5, epochs=100,
     return summary
 
 
+def run_rule_guided_ablation(dataset_key, model_name="rule_gin", n_folds=5,
+                              epochs=100, hidden=64, seed=42):
+    """方案②消融实验：逐条移除规则，观察对RuleGuided GIN的影响"""
+    t0 = time.time()
+    print(f"\n{'='*60}")
+    print(f"方案②消融: {model_name.upper()} on {dataset_key.upper()}")
+    print(f"{'='*60}")
+
+    dataset, config = get_cached_dataset(dataset_key)
+    smiles_list = get_smiles_list(dataset)
+    checker = ChemicalRuleChecker()
+    full_rule_matrix = checker.compute_all_rules(smiles_list)
+    rule_names = checker.rule_names
+
+    # 全规则基线
+    print("\n[全规则]")
+    inject_rule_features(dataset, full_rule_matrix)
+    full_result = run_rule_guided(dataset_key, model_name, n_folds, epochs,
+                                  hidden=hidden, seed=seed)
+    results = {"all_rules": full_result["mean_auc"]}
+
+    # 逐条移除
+    for rule_idx, rule_name in enumerate(rule_names):
+        print(f"\n[移除 {rule_name}]")
+        # 构造移除该规则后的矩阵
+        partial_matrix = np.delete(full_rule_matrix, rule_idx, axis=1)
+        inject_rule_features(dataset, partial_matrix)
+
+        # 临时修改模型的num_rules
+        folds = create_kfold_splits(dataset, n_folds, seed)
+        fold_aucs = []
+
+        for fold_idx, (train_idx, val_idx) in enumerate(folds):
+            train_loader, val_loader = get_rule_dataloaders(dataset, train_idx, val_idx)
+            in_channels = dataset[0].x.shape[1]
+            num_classes = config["num_tasks"]
+            num_rules_partial = partial_matrix.shape[1]
+
+            model = build_rule_model(model_name, in_channels=in_channels,
+                                     num_rules=num_rules_partial, num_classes=num_classes,
+                                     hidden_channels=hidden)
+            optimizer = torch.optim.Adam(model.parameters(), lr=1e-3, weight_decay=1e-5)
+            criterion = torch.nn.BCEWithLogitsLoss()
+
+            best_auc = 0
+            best_state = None
+            no_improve = 0
+
+            for epoch in range(epochs):
+                model.train()
+                for batch in train_loader:
+                    optimizer.zero_grad()
+                    bs = batch.batch.max().item() + 1
+                    rf = batch.rule_features.view(bs, -1)
+                    out = model(batch.x.float(), batch.edge_index, batch.batch, rf)
+                    y = batch.y.float()
+                    mask = ~torch.isnan(y.squeeze()) if y.dim() == 1 else ~torch.isnan(y)
+                    if mask.sum() == 0:
+                        continue
+                    loss = criterion(out[mask].squeeze(), y.squeeze()[mask]) if y.dim() == 1 \
+                        else criterion(out[mask], y[mask])
+                    loss.backward()
+                    optimizer.step()
+
+                model.eval()
+                all_preds, all_labels = [], []
+                with torch.no_grad():
+                    for batch in val_loader:
+                        bs = batch.batch.max().item() + 1
+                        rf = batch.rule_features.view(bs, -1)
+                        out = model(batch.x.float(), batch.edge_index, batch.batch, rf)
+                        all_preds.append(torch.sigmoid(out).cpu().numpy())
+                        all_labels.append(batch.y.cpu().numpy())
+
+                preds = np.concatenate(all_preds, axis=0)
+                labels = np.concatenate(all_labels, axis=0)
+
+                if preds.ndim == 1:
+                    m = ~np.isnan(labels)
+                    auc = roc_auc_score(labels[m], preds[m]) if m.sum() > 0 and len(np.unique(labels[m])) > 1 else 0.5
+                else:
+                    taucs = []
+                    for t in range(preds.shape[1]):
+                        tm = ~np.isnan(labels[:, t])
+                        if tm.sum() > 0 and len(np.unique(labels[tm, t])) > 1:
+                            taucs.append(roc_auc_score(labels[tm, t], preds[tm, t]))
+                    auc = np.mean(taucs) if taucs else 0.5
+
+                if auc > best_auc:
+                    best_auc = auc
+                    best_state = {k: v.cpu().clone() for k, v in model.state_dict().items()}
+                    no_improve = 0
+                else:
+                    no_improve += 1
+                if no_improve >= 20:
+                    break
+
+            fold_aucs.append(best_auc)
+
+        results[f"without_{rule_name}"] = float(np.mean(fold_aucs))
+        print(f"  AUC: {np.mean(fold_aucs):.4f}")
+
+    # 恢复全规则矩阵
+    inject_rule_features(dataset, full_rule_matrix)
+
+    summary = {
+        "dataset": dataset_key, "model": model_name,
+        "method": "rule_guided_ablation",
+        "ablation": results, "time_sec": time.time() - t0,
+    }
+    return summary
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=["baseline", "rule_fusion", "rule_guided",
-                                            "ablation", "all"], default="all")
+                                            "ablation", "rule_guided_ablation", "all"],
+                        default="all")
     parser.add_argument("--dataset", default="all")
     parser.add_argument("--model", default="gin")
     parser.add_argument("--epochs", type=int, default=50)
@@ -409,6 +523,15 @@ def main():
             all_results[f"rule_guided_gin_{ds}"] = result
         with open("./exp/results/rule_guided_results.json", "w") as f:
             json.dump({k: v for k, v in all_results.items() if "rule_guided" in k},
+                      f, indent=2, default=str)
+
+    if args.mode in ["rule_guided_ablation", "all"]:
+        for ds in datasets:
+            result = run_rule_guided_ablation(ds, "rule_gin", args.folds,
+                                              args.epochs, args.hidden, seed=args.seed)
+            all_results[f"rule_guided_ablation_{ds}"] = result
+        with open("./exp/results/rule_guided_ablation_results.json", "w") as f:
+            json.dump({k: v for k, v in all_results.items() if "rule_guided_ablation" in k},
                       f, indent=2, default=str)
 
     if args.mode in ["ablation", "all"]:
