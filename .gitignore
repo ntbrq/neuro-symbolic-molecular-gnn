@@ -1,4 +1,11 @@
-# 数据集
+# === 敏感内容（本地跟踪，不推送到远程） ===
+paper/
+exp/results/
+literature/
+changelog.md
+cc-assist/
+
+# === 数据集 ===
 exp/dataset/
 *.csv
 *.npy
@@ -7,21 +14,7 @@ exp/dataset/
 *.mat
 *.sdf
 
-# 编译产物
-paper/**/*.aux
-paper/**/*.log
-paper/**/*.out
-paper/**/*.bbl
-paper/**/*.blg
-paper/**/*.synctex.gz
-paper/**/*.fls
-paper/**/*.fdb_latexmk
-
-# 论文PDF和图片保留
-!paper/*/manuscript.pdf
-!paper/*/figures/*.pdf
-
-# 临时文件
+# === 临时文件 ===
 __pycache__/
 *.pyc
 .cache/
@@ -29,27 +22,20 @@ __pycache__/
 .eggs/
 *.egg-info/
 
-# 环境
+# === 环境 ===
 .conda/
 venv/
 .env
 
-# 二进制（除非是关键结果图）
-*.png
-*.jpg
-*.jpeg
-!exp/results/*_final.png
-!paper/*/figures/*.png
-
-# 大文件
+# === 大文件 ===
 *.zip
 *.tar.gz
 *.7z
 
-# IDE
+# === IDE ===
 .vscode/
 .idea/
 
-# OS
+# === OS ===
 .DS_Store
 Thumbs.db
