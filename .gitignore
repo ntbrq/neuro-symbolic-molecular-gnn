@@ -8,13 +8,18 @@ exp/dataset/
 *.sdf
 
 # 编译产物
-paper/**/*.pdf
 paper/**/*.aux
 paper/**/*.log
 paper/**/*.out
 paper/**/*.bbl
 paper/**/*.blg
 paper/**/*.synctex.gz
+paper/**/*.fls
+paper/**/*.fdb_latexmk
+
+# 论文PDF和图片保留
+!paper/*/manuscript.pdf
+!paper/*/figures/*.pdf
 
 # 临时文件
 __pycache__/

@@ -465,6 +465,12 @@ def run_rule_guided_ablation(dataset_key, model_name="rule_gin", n_folds=5,
     return summary
 
 
+def save_result(path: str, data: dict):
+    """保存结果到JSON文件"""
+    with open(path, "w") as f:
+        json.dump(data, f, indent=2, default=str)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--mode", choices=["baseline", "rule_fusion", "rule_guided",
@@ -476,10 +482,19 @@ def main():
     parser.add_argument("--hidden", type=int, default=64)
     parser.add_argument("--folds", type=int, default=5)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--version", default=None,
+                        help="版本标签，如 v1.4.0-exp4。指定后结果同时保存到版本子目录")
     args = parser.parse_args()
 
     datasets = ["bbbp", "tox21", "sider"] if args.dataset == "all" else [args.dataset]
     os.makedirs("./exp/results", exist_ok=True)
+
+    # 版本化结果目录
+    version_dir = None
+    if args.version:
+        version_dir = f"./exp/results/{args.version}"
+        os.makedirs(version_dir, exist_ok=True)
+        print(f"结果将同时保存到: {version_dir}")
 
     print(f"CPU线程数: {torch.get_num_threads()}")
     print(f"CPU核心数: {os.cpu_count()}")
@@ -489,15 +504,16 @@ def main():
 
     all_results = {}
 
+    # 结果文件映射：模式 -> (文件名, 过滤函数)
+    result_files = {}
+
     if args.mode in ["baseline", "all"]:
         for ds in datasets:
             for model in ["gcn", "gin", "gat"]:
                 result = run_baseline(ds, model, args.folds, args.epochs,
                                       args.hidden, seed=args.seed)
                 all_results[f"baseline_{model}_{ds}"] = result
-        with open("./exp/results/baseline_results.json", "w") as f:
-            json.dump({k: v for k, v in all_results.items() if "baseline" in k},
-                      f, indent=2, default=str)
+        result_files["baseline_results.json"] = {k: v for k, v in all_results.items() if "baseline" in k}
 
     if args.mode in ["rule_fusion", "all"]:
         for ds in datasets:
@@ -512,44 +528,45 @@ def main():
                                           violation_matrix=violation_matrix,
                                           smiles_list=smiles_list)
             all_results[f"rule_postprocess_{args.model}_{ds}"] = result
-        with open("./exp/results/rule_fusion_results.json", "w") as f:
-            json.dump({k: v for k, v in all_results.items() if "rule" in k},
-                      f, indent=2, default=str)
+        result_files["rule_fusion_results.json"] = {k: v for k, v in all_results.items() if k.startswith("rule_postprocess")}
 
     if args.mode in ["rule_guided", "all"]:
         for ds in datasets:
             result = run_rule_guided(ds, "rule_gin", args.folds, args.epochs,
                                      args.hidden, seed=args.seed)
             all_results[f"rule_guided_gin_{ds}"] = result
-        with open("./exp/results/rule_guided_results.json", "w") as f:
-            json.dump({k: v for k, v in all_results.items() if "rule_guided" in k},
-                      f, indent=2, default=str)
+        result_files["rule_guided_results.json"] = {k: v for k, v in all_results.items() if k.startswith("rule_guided_gin")}
 
     if args.mode in ["rule_guided_ablation", "all"]:
         for ds in datasets:
             result = run_rule_guided_ablation(ds, "rule_gin", args.folds,
                                               args.epochs, args.hidden, seed=args.seed)
             all_results[f"rule_guided_ablation_{ds}"] = result
-        with open("./exp/results/rule_guided_ablation_results.json", "w") as f:
-            json.dump({k: v for k, v in all_results.items() if "rule_guided_ablation" in k},
-                      f, indent=2, default=str)
+        result_files["rule_guided_ablation_results.json"] = {k: v for k, v in all_results.items() if k.startswith("rule_guided_ablation")}
 
     if args.mode in ["ablation", "all"]:
         for ds in datasets:
             result = run_ablation(ds, args.model, args.folds, args.epochs,
                                   args.hidden, seed=args.seed)
             all_results[f"ablation_{args.model}_{ds}"] = result
-        with open("./exp/results/ablation_results.json", "w") as f:
-            json.dump({k: v for k, v in all_results.items() if "ablation" in k},
-                      f, indent=2, default=str)
+        result_files["ablation_results.json"] = {k: v for k, v in all_results.items() if k.startswith("ablation_")}
 
-    with open("./exp/results/all_experiments.json", "w") as f:
-        json.dump(all_results, f, indent=2, default=str)
+    # 保存结果：同时写入平级目录和版本目录
+    for filename, data in result_files.items():
+        save_result(f"./exp/results/{filename}", data)
+        if version_dir:
+            save_result(f"{version_dir}/{filename}", data)
+
+    save_result("./exp/results/all_experiments.json", all_results)
+    if version_dir:
+        save_result(f"{version_dir}/all_experiments.json", all_results)
 
     total_time = time.time() - t_total
     print(f"\n{'='*60}")
     print(f"全部实验完成！总耗时: {total_time:.1f}s ({total_time/60:.1f}min)")
     print(f"结果保存在 exp/results/")
+    if version_dir:
+        print(f"版本副本: {version_dir}/")
     print(f"{'='*60}")
 
 

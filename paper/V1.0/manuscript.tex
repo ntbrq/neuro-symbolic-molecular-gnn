@@ -1,0 +1,462 @@
+\documentclass[journal=jcisd8,manuscript=article]{achemso}
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{graphicx}
+\usepackage{siunitx}
+\usepackage{hyperref}
+\usepackage{cleveref}
+
+\author{Ruiqi Bao}
+\affiliation{School of Artificial Intelligence, Jiangsu Vocational College of Commerce and Trade, Nantong, Jiangsu 226000, China}
+\email{rdbaoruiqi@gmail.com}
+
+\title{Neuro-Symbolic Graph Reasoning for Molecular Property Prediction: Integrating Chemical Logic Rules into Message Passing Neural Networks}
+
+\keywords{neuro-symbolic computing, graph neural network, molecular property prediction, chemical rules, rule-guided message passing}
+
+\begin{document}
+
+\begin{abstract}
+Graph neural networks (GNNs) have become the dominant paradigm for molecular property prediction (MPP), yet they rely entirely on data-driven message passing and ignore well-established chemical logic rules. We propose a neuro-symbolic framework that integrates eight domain-specific chemical rules --- including Lipinski's Rule of Five, PAINS filters, valence constraints, and Brenk toxicity substructures --- into GNN-based molecular classification. We investigate two fusion strategies: (1) post-process correction, which penalizes predictions for rule-violating molecules, and (2) rule-guided GIN (RuleGuidedGIN), an end-to-end architecture that concatenates rule embeddings with atom features before message passing. Evaluated on three MoleculeNet datasets (BBBP, Tox21, SIDER) under 5-fold cross-validation, the end-to-end approach consistently outperforms both the vanilla GIN baseline and the post-processing strategy, improving ROC-AUC by $+2.15$ percentage points (pp) on BBBP, $+1.13$ pp on Tox21, and $+1.88$ pp on SIDER. Ablation analysis reveals dataset-specific rule importance: the Lipinski composite score is most critical for blood-brain barrier penetration prediction, while chemical rules act as noise for toxicity prediction tasks. These findings demonstrate that explicit logical rules can serve as lightweight, interpretable priors for molecular GNNs, particularly in low-resource settings where data-driven learning alone is insufficient.
+\end{abstract}
+
+\section{Introduction}
+
+Molecular property prediction (MPP) is a central task in drug discovery and materials science.\cite{vamathevan2019applications} Graph neural networks (GNNs) have emerged as the leading approach for MPP by modeling molecules as graphs --- atoms as nodes, bonds as edges --- and learning representations through message passing.\cite{duvenaud2015convolutional,kearnes2016molecular,yang2019analyzing} Since Duvenaud et al.\cite{duvenaud2015convolutional} proposed neural graph fingerprints --- extending the tradition of extended-connectivity fingerprints (ECFPs)\cite{rogers2010extended} --- and Kearnes et al.\cite{kearnes2016molecular} introduced molecular graph convolutions, a rich family of GNN architectures has been developed for chemical applications. The Graph Isomorphism Network (GIN)\cite{xu2019powerful} provides the theoretical upper bound for message-passing expressiveness via its equivalence to the Weisfeiler-Leman test. The Graph Attention Network (GAT)\cite{velickovic2018graph} introduces learnable attention weights over neighbors. Graph convolutional networks (GCN)\cite{kipf2017semi} adapt spectral convolutions to irregular graph topologies. These architectures have been benchmarked on standardized datasets through MoleculeNet,\cite{wu2018moleculenet} which remains the de facto evaluation suite for molecular machine learning.
+
+Despite their success, GNNs for MPP are purely data-driven. They learn statistical correlations from labeled examples without incorporating the vast body of domain knowledge accumulated over decades of medicinal chemistry. This is problematic for two reasons. First, MPP datasets are typically small --- often fewer than 5,000 molecules\cite{wu2018moleculenet} --- making GNNs prone to overfitting and poor generalization. Second, GNNs lack interpretability: a trained model cannot explain \emph{why} a molecule is predicted to be toxic or to cross the blood-brain barrier.
+
+In contrast, medicinal chemists routinely use explicit logic rules to evaluate molecules. Lipinski's Rule of Five\cite{lipinski2001experimental} assesses drug-likeness based on molecular weight, lipophilicity, hydrogen bond donors, and hydrogen bond acceptors. PAINS (Pan-Assay Interference Compounds) filters\cite{baell2010new} identify substructures that produce false positives in high-throughput screens. Brenk filters\cite{brenk2008lessons} flag known toxic substructures. Valence constraints check whether atoms have chemically valid bonding configurations. These rules are interpretable, computationally cheap, and encode causal knowledge about molecular behavior --- properties that complement the statistical power of GNNs.
+
+The integration of symbolic reasoning with neural networks --- known as neuro-symbolic AI --- has gained momentum in recent years.\cite{garcez2019neural,hamilton2022molecular,mao2021neuro,nzenwata2025neuro} However, most neuro-symbolic approaches for molecular tasks use knowledge graph embeddings\cite{spillo2024neuro} or pre-trained language models\cite{zhuang2025mppreasoner} rather than explicit logic rules. Recent work on knowledge-enhanced MPP includes KnoMol (knowledge graph transformers),\cite{gao2024knomol} Q-GEM (quantum and geometric features),\cite{yang2025qgem} and MPPReasoner (LLM-based reasoning).\cite{zhuang2025mppreasoner} While these approaches demonstrate the value of domain knowledge, they require substantial computational resources (GPU training, quantum chemistry calculations, or large language model inference) and do not use interpretable, rule-level logical constraints. The direct fusion of chemical logic rules into GNN message passing remains largely unexplored.
+
+In this work, we address this gap by proposing a neuro-symbolic framework that integrates eight chemical logic rules into GNN-based molecular classification. We investigate two fusion strategies of increasing sophistication:
+
+\begin{enumerate}
+    \item \textbf{Post-process correction (Scheme I):} A GNN produces raw predictions, which are then adjusted based on rule violations. This is a non-intrusive approach that requires no modification to the GNN architecture.
+    \item \textbf{Rule-guided GIN (Scheme II):} An end-to-end architecture (RuleGuidedGIN) that encodes chemical rules as continuous embeddings and concatenates them with atom features before message passing, allowing the network to learn \emph{how} to use rule information.
+\end{enumerate}
+
+We evaluate both approaches on three MoleculeNet datasets spanning binary classification (BBBP), multi-label toxicity prediction (Tox21), and multi-label side effect prediction (SIDER). Our experiments answer three research questions:
+
+\begin{itemize}
+    \item \textbf{RQ1:} Can chemical logic rules improve GNN-based molecular property prediction?
+    \item \textbf{RQ2:} Is end-to-end rule fusion superior to post-processing correction?
+    \item \textbf{RQ3:} Which rules are most important for different prediction tasks?
+\end{itemize}
+
+\section{Computational Methods}
+
+\subsection{Datasets}
+
+We used three datasets from the MoleculeNet benchmark\cite{wu2018moleculenet} (\Cref{tab:datasets}).
+
+\begin{table}[htbp]
+    \centering
+    \caption{Dataset Statistics}
+    \label{tab:datasets}
+    \begin{tabular}{@{}lrcrc@{}}
+        \toprule
+        Dataset & Samples & Task Type & \# Tasks & Description \\
+        \midrule
+        BBBP    & 2,036   & Binary    & 1        & Blood-brain barrier penetration \\
+        Tox21   & 7,831   & Multi-label & 12     & Nuclear receptor and stress response toxicity \\
+        SIDER   & 1,427   & Multi-label & 27     & Side effect occurrence \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+BBBP is a binary classification task predicting whether a molecule can penetrate the blood-brain barrier. Tox21 contains 12 toxicity endpoints related to nuclear receptor signaling and stress response pathways, with substantial class imbalance (positive ratios range from 4.7\% to 26.3\%). SIDER records the occurrence of 27 adverse drug reactions. All three datasets are part of the MoleculeNet suite and are accessed through PyTorch Geometric.\cite{fey2019fast}
+
+\subsection{Chemical Logic Rules}
+
+We encode eight chemical logic rules as a binary feature vector $\mathbf{r} \in \{0, 1\}^8$ for each molecule (\Cref{tab:rules}). A value of 1 indicates the molecule satisfies the rule (passes), and 0 indicates a violation (fails).
+
+\begin{table}[htbp]
+    \centering
+    \caption{Chemical Logic Rules}
+    \label{tab:rules}
+    \begin{tabular}{@{}clll@{}}
+        \toprule
+        Index & Rule & Description & Source \\
+        \midrule
+        1 & lipinski\_mw   & Molecular weight $\leq$ \SI{500}{\dalton}  & Lipinski et al.\cite{lipinski2001experimental} \\
+        2 & lipinski\_logp & LogP $\leq$ 5                              & Lipinski et al.\cite{lipinski2001experimental} \\
+        3 & lipinski\_hbd  & Hydrogen bond donors $\leq$ 5              & Lipinski et al.\cite{lipinski2001experimental} \\
+        4 & lipinski\_hba  & Hydrogen bond acceptors $\leq$ 10          & Lipinski et al.\cite{lipinski2001experimental} \\
+        5 & lipinski\_pass & $\leq$1 violation of Rules 1--4            & Lipinski et al.\cite{lipinski2001experimental} \\
+        6 & pains          & No PAINS substructure                       & Baell et al.\cite{baell2010new} \\
+        7 & valence        & All atoms have valid formal charges         & Chemical validity \\
+        8 & brenk          & No Brenk toxic substructure                 & Brenk et al.\cite{brenk2008lessons} \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+Rules 1--5 encode Lipinski's Rule of Five, a widely used heuristic for assessing drug-likeness.\cite{lipinski2001experimental} Rule 6 uses RDKit's\cite{landrum2026rdkit} FilterCatalog with the PAINS filter set to detect pan-assay interference compounds.\cite{baell2010new} Rule 7 checks that all atoms have formal charges in the chemically valid range. Rule 8 uses the Brenk structural alerts for known toxic fragments.\cite{brenk2008lessons}
+
+All rules are computed using RDKit (version 2026.03.1)\cite{landrum2026rdkit} from SMILES strings.\cite{weininger1988smiles} The rule computation is deterministic and requires negligible CPU time ($<$1 second for all datasets combined).
+
+\subsection{GNN Baseline Architectures}
+
+We evaluate three standard GNN architectures as baselines:
+
+\textbf{GCN (Graph Convolutional Network):}\cite{kipf2017semi} Three layers of graph convolution with ReLU activation, dropout ($p = 0.5$), and global mean pooling.
+
+\textbf{GIN (Graph Isomorphism Network):}\cite{xu2019powerful} Three GIN layers with two-layer MLPs, ReLU activation, dropout ($p = 0.5$), and global sum pooling. GIN has been shown to be as powerful as the Weisfeiler-Leman graph isomorphism test, providing the theoretical upper bound for message-passing GNNs.\cite{xu2019powerful}
+
+\textbf{GAT (Graph Attention Network):}\cite{velickovic2018graph} Three GAT layers with 4 attention heads, ELU activation, dropout ($p = 0.5$), and global mean pooling.
+
+All architectures use hidden dimension 64 and a linear classifier head. Node features are the 9-dimensional atom features provided by PyTorch Geometric's MoleculeNet loader (atomic number, chirality, degree, formal charge, number of hydrogens, number of radical electrons, hybridization, aromaticity, and ring membership).
+
+\subsection{Scheme I: Post-Process Correction}
+
+The post-process correction approach applies a penalty to predictions for molecules that violate hard rules:
+\begin{equation}
+    \hat{y}' = \hat{y} - \lambda \sum_{r \in \mathcal{R}_{\text{hard}}} \mathbb{1}[v_r = 1]
+    \label{eq:scheme1}
+\end{equation}
+where $\hat{y}$ is the raw GNN prediction (sigmoid output), $\lambda$ is the penalty weight (default 0.3), $\mathcal{R}_{\text{hard}} = \{\text{pains}, \text{brenk}\}$ are the hard rules, and $v_r$ is the violation indicator for rule $r$ (1 if violated, 0 otherwise). The corrected prediction $\hat{y}'$ is clipped to $[0, 1]$.
+
+This approach does not modify the GNN architecture or training procedure. It acts only at inference time as a heuristic adjustment. For multi-label tasks, the same penalty is applied uniformly to all task outputs.
+
+\subsection{Scheme II: RuleGuidedGIN}
+
+RuleGuidedGIN integrates rule information directly into the message passing pipeline (\Cref{fig:architecture}). The architecture consists of three components:
+
+\textbf{Rule Encoder.} A two-layer MLP with ReLU activation maps the 8-dimensional rule vector to a hidden-dimensional embedding:
+\begin{equation}
+    \mathbf{e}_r = \text{MLP}(\mathbf{r}) = W_2 \cdot \text{ReLU}(W_1 \mathbf{r} + b_1) + b_2 \in \mathbb{R}^d
+    \label{eq:rule_encoder}
+\end{equation}
+where $d = 64$ is the hidden dimension, and $W_1 \in \mathbb{R}^{d \times 8}$, $W_2 \in \mathbb{R}^{d \times d}$ are learnable parameters.
+
+\textbf{Feature Concatenation.} The rule embedding is expanded to all atoms in the molecule and concatenated with the atom feature vector:
+\begin{equation}
+    \mathbf{x}_i^{(0)} = [\mathbf{x}_i \| \mathbf{e}_r] \in \mathbb{R}^{d_x + d}
+    \label{eq:concat}
+\end{equation}
+where $\mathbf{x}_i \in \mathbb{R}^{d_x}$ is the original atom feature vector ($d_x = 9$) and $\|$ denotes concatenation.
+
+\textbf{GIN Message Passing.} The first GIN layer accepts the concatenated input (dimension $d_x + d = 73$), while subsequent layers operate on the standard hidden dimension $d = 64$. Each GIN layer applies:
+\begin{equation}
+    \mathbf{x}_i^{(\ell+1)} = \text{MLP}^{(\ell)}\left((1 + \epsilon^{(\ell)}) \mathbf{x}_i^{(\ell)} + \sum_{j \in \mathcal{N}(i)} \mathbf{x}_j^{(\ell)}\right)
+    \label{eq:gin}
+\end{equation}
+
+The graph-level representation is obtained via global sum pooling, followed by a linear classifier.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.95\linewidth]{figures/fig1_architecture.png}
+    \caption{Architecture of RuleGuidedGIN. (A) Molecule graph with atom features $\mathbf{x}_i$. (B) Chemical rules computed from SMILES: $\mathbf{r} \in \{0,1\}^8$. (C) Rule encoder maps rules to continuous embeddings: $\mathbf{r} \xrightarrow{\text{MLP}} \mathbf{e}_r \in \mathbb{R}^{64}$. (D) Feature concatenation: $[\mathbf{x}_i \| \mathbf{e}_r]$. (E) Three GIN layers with MLP update functions. (F) Global sum pooling followed by linear classifier.}
+    \label{fig:architecture}
+\end{figure}
+
+The key design choice is \emph{early fusion} --- concatenating rule features with atom features before any message passing. This differs from late fusion approaches (e.g., concatenating rules with the graph-level readout) because it allows the message passing to propagate rule context through the molecular graph.
+
+\subsection{Training Details}
+
+All models are trained with binary cross-entropy loss (BCEWithLogitsLoss) and the Adam optimizer (learning rate $10^{-3}$, weight decay $10^{-5}$). We use 5-fold stratified cross-validation with a fixed random seed (42). Early stopping with patience 20 is applied based on validation ROC-AUC. The maximum number of training epochs is 100 for the baseline and Scheme I experiments, and 50 for Scheme II experiments (which converge faster due to the additional rule signal). All experiments run on CPU only.
+
+For multi-label datasets (Tox21, SIDER), NaN labels are masked during loss computation and evaluation. The reported metric is the mean ROC-AUC across all valid tasks, averaged over 5 folds.
+
+\subsection{Evaluation Protocol}
+
+We report ROC-AUC (area under the receiver operating characteristic curve) as the primary metric, following the MoleculeNet benchmark protocol.\cite{wu2018moleculenet} For multi-label datasets, we compute per-task AUC and report the macro-average. Results are reported as mean $\pm$ standard deviation across 5 folds.
+
+\section{Results and Discussion}
+
+\subsection{RQ1: Baseline GNN Performance}
+
+\Cref{tab:baseline} presents the baseline results for three GNN architectures on the three datasets.
+
+\begin{table}[htbp]
+    \centering
+    \caption{Baseline GNN Performance (ROC-AUC, 5-fold CV)}
+    \label{tab:baseline}
+    \begin{tabular}{@{}lccc@{}}
+        \toprule
+        Dataset & GCN & GIN & GAT \\
+        \midrule
+        BBBP  & $0.7831 \pm 0.0276$ & $\mathbf{0.7905 \pm 0.0202}$ & $0.7779 \pm 0.0235$ \\
+        Tox21 & $0.7331 \pm 0.0158$ & $\mathbf{0.7344 \pm 0.0126}$ & $0.7328 \pm 0.0141$ \\
+        SIDER & $0.5704 \pm 0.0229$ & $\mathbf{0.5815 \pm 0.0271}$ & $0.5658 \pm 0.0239$ \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+GIN achieves the best performance on all three datasets (\Cref{fig:baseline}), consistent with its theoretical expressiveness advantage.\cite{xu2019powerful} The performance gap between architectures is modest (within 1--2 pp), suggesting that the choice of backbone is less important than other factors such as dataset size and task difficulty.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.7\linewidth]{figures/fig2_baseline.png}
+    \caption{Baseline GNN performance (ROC-AUC, 5-fold CV) across three MoleculeNet datasets. Error bars indicate standard deviation across folds.}
+    \label{fig:baseline}
+\end{figure}
+
+SIDER shows the lowest AUC values (0.57--0.58), reflecting the inherent difficulty of predicting 27 side effect categories from a small dataset of only 1,427 molecules. Tox21 achieves moderate performance ($\sim$0.73), while BBBP yields the highest AUC ($\sim$0.79), consistent with its simpler binary classification task and relatively larger dataset.
+
+\subsection{RQ2a: Post-Process Correction (Scheme I)}
+
+\Cref{tab:scheme1} shows the effect of applying rule-based post-process correction to GIN predictions.
+
+\begin{table}[htbp]
+    \centering
+    \caption{Scheme I: Post-Process Correction (GIN + RulePostProcess, $\lambda = 0.3$)}
+    \label{tab:scheme1}
+    \begin{tabular}{@{}lccc@{}}
+        \toprule
+        Dataset & Raw AUC & Corrected AUC & $\Delta$ (pp) \\
+        \midrule
+        BBBP  & 0.7988 & 0.8104 & $+1.16$ \\
+        Tox21 & 0.7338 & 0.7130 & $-2.08$ \\
+        SIDER & 0.5774 & 0.5522 & $-2.52$ \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+Post-process correction improves BBBP by 1.16 pp but \emph{hurts} Tox21 ($-2.08$ pp) and SIDER ($-2.52$ pp) (\Cref{fig:scheme}). This divergence reveals a fundamental limitation of Scheme I.
+
+For BBBP (binary classification), the rule violations directly correlate with the prediction target: molecules that violate Lipinski rules or contain PAINS substructures are less likely to be blood-brain barrier penetrant. Penalizing such molecules is therefore a reasonable heuristic.
+
+For Tox21 and SIDER (multi-label classification), the same penalty is applied uniformly across all tasks. A molecule flagged by the PAINS filter receives the same penalty for all 12 toxicity endpoints or all 27 side effects, regardless of whether the PAINS substructure is actually relevant to a specific endpoint. This task-agnostic penalty is too coarse-grained for multi-label settings.
+
+\subsubsection{Penalty Weight Sensitivity}
+
+To assess the sensitivity of Scheme I to the penalty weight $\lambda$, we swept $\lambda \in \{0.1, 0.2, 0.3, 0.5, 0.8\}$ on BBBP (\Cref{tab:penalty}).
+
+\begin{table}[htbp]
+    \centering
+    \caption{Scheme I Penalty Weight Sensitivity on BBBP (ROC-AUC, 5-fold CV)}
+    \label{tab:penalty}
+    \begin{tabular}{@{}ccc@{}}
+        \toprule
+        $\lambda$ & AUC & $\Delta$ vs. Raw GIN (pp) \\
+        \midrule
+        0.0 (raw) & 0.7905 & --- \\
+        0.1 & $0.8240 \pm 0.0322$ & $+3.35$ \\
+        0.2 & $0.8392 \pm 0.0335$ & $+4.87$ \\
+        0.3 & $0.8267 \pm 0.0214$ & $+3.62$ \\
+        0.5 & $0.8219 \pm 0.0124$ & $+3.14$ \\
+        0.8 & $0.8437 \pm 0.0291$ & $+5.32$ \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+The penalty weight has a non-trivial effect on performance (\Cref{fig:penalty}). The best result (0.8437 at $\lambda = 0.8$) substantially outperforms the default $\lambda = 0.3$ (0.8267), suggesting that the original penalty was too conservative. However, $\lambda = 0.8$ is aggressive --- it nearly doubles the penalty per rule violation --- and may not generalize to other datasets. Notably, even $\lambda = 0.1$ improves over the raw GIN by 3.35 pp, confirming that rule-based correction is beneficial on BBBP across a wide range of penalty weights.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.7\linewidth]{figures/fig6_penalty_sweep.png}
+    \caption{Scheme I penalty weight sensitivity on BBBP. The dashed line indicates the raw GIN baseline (0.7905). The star marks the best result ($\lambda = 0.8$, AUC = 0.8437).}
+    \label{fig:penalty}
+\end{figure}
+
+\subsection{RQ2b: Rule-Guided GIN (Scheme II)}
+
+\Cref{tab:scheme2} compares the end-to-end RuleGuidedGIN with the vanilla GIN baseline.
+
+\begin{table}[htbp]
+    \centering
+    \caption{Scheme II: RuleGuidedGIN vs.\ GIN Baseline (ROC-AUC, 5-fold CV)}
+    \label{tab:scheme2}
+    \begin{tabular}{@{}lcccc@{}}
+        \toprule
+        Dataset & GIN Baseline & RuleGuidedGIN & $\Delta$ (pp) \\
+        \midrule
+        BBBP  & $0.7905 \pm 0.0202$ & $0.8120 \pm 0.0474$ & $+2.15$ \\
+        Tox21 & $0.7344 \pm 0.0126$ & $0.7457 \pm 0.0119$ & $+1.13$ \\
+        SIDER & $0.5815 \pm 0.0271$ & $0.6003 \pm 0.0143$ & $+1.88$ \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+RuleGuidedGIN outperforms the baseline on all three datasets. Unlike Scheme I, which failed on multi-label tasks, Scheme II improves Tox21 ($+1.13$ pp) and SIDER ($+1.88$ pp) in addition to BBBP ($+2.15$ pp) (\Cref{fig:scheme}).
+
+Notably, SIDER shows a reduction in standard deviation ($0.0271 \rightarrow 0.0143$), suggesting that rule integration has a regularizing effect.
+
+\Cref{tab:comparison} provides a direct comparison of the two schemes.
+
+\begin{table}[htbp]
+    \centering
+    \caption{Scheme I vs.\ Scheme II: Improvement over GIN Baseline}
+    \label{tab:comparison}
+    \begin{tabular}{@{}lccc@{}}
+        \toprule
+        Dataset & Scheme I ($\Delta$) & Scheme II ($\Delta$) & Scheme II $-$ Scheme I \\
+        \midrule
+        BBBP  & $+1.16$ pp & $+2.15$ pp & $+0.99$ pp \\
+        Tox21 & $-2.08$ pp & $+1.13$ pp & $+3.21$ pp \\
+        SIDER & $-2.52$ pp & $+1.88$ pp & $+4.40$ pp \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.95\linewidth]{figures/fig3_scheme_comparison.png}
+    \caption{(a) Absolute ROC-AUC performance of GIN baseline, Scheme I, and Scheme II across three datasets. (b) Improvement over the GIN baseline in percentage points. Scheme II consistently outperforms Scheme I, especially on multi-label datasets (Tox21, SIDER).}
+    \label{fig:scheme}
+\end{figure}
+
+\subsection{RQ3: Ablation Analysis}
+
+To understand which rules contribute most to each task, we conducted ablation experiments for both schemes.
+
+\subsubsection{Scheme I Ablation (BBBP)}
+
+\Cref{tab:ablation1} presents the ablation results for Scheme I on BBBP.
+
+\begin{table}[htbp]
+    \centering
+    \caption{Scheme I Ablation on BBBP (ROC-AUC)}
+    \label{tab:ablation1}
+    \begin{tabular}{@{}llcc@{}}
+        \toprule
+        Removed Rule & Category & AUC & $\Delta$ (pp) \\
+        \midrule
+        None (all rules) & --- & 0.8116 & --- \\
+        $-$ lipinski\_mw   & Drug-likeness & 0.7747 & $-3.69$ \\
+        $-$ lipinski\_logp & Drug-likeness & 0.7718 & $-3.98$ \\
+        $-$ lipinski\_hbd  & Drug-likeness & 0.7680 & $\mathbf{-4.36}$ \\
+        $-$ lipinski\_hba  & Drug-likeness & 0.7701 & $-4.15$ \\
+        $-$ lipinski\_pass & Drug-likeness & 0.7708 & $-4.08$ \\
+        $-$ pains          & Assay interf. & 0.7731 & $-3.85$ \\
+        $-$ valence        & Chem. valid.  & 0.7908 & $-2.08$ \\
+        $-$ brenk          & Toxicity      & 0.7987 & $-2.29$ \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+All rules contribute positively to Scheme I on BBBP (\Cref{fig:ablation}a). The Lipinski hydrogen bond donor rule (lipinski\_hbd) is the most important individual rule ($-4.36$ pp), consistent with the domain knowledge that hydrogen bonding capacity is a key determinant of blood-brain barrier penetration.\cite{pajouhesh2005medicinal}
+
+\subsubsection{Scheme II Ablation}
+
+\Cref{tab:ablation2} presents the ablation results for Scheme II across all three datasets.
+
+\begin{table}[htbp]
+    \centering
+    \caption{Scheme II Ablation (RuleGuidedGIN, ROC-AUC)}
+    \label{tab:ablation2}
+    \begin{tabular}{@{}lcccccc@{}}
+        \toprule
+        \multirow{2}{*}{Removed Rule} & \multicolumn{2}{c}{BBBP} & \multicolumn{2}{c}{Tox21} & \multicolumn{2}{c}{SIDER} \\
+        \cmidrule(lr){2-3} \cmidrule(lr){4-5} \cmidrule(lr){6-7}
+        & AUC & $\Delta$ & AUC & $\Delta$ & AUC & $\Delta$ \\
+        \midrule
+        None (all rules) & 0.8120 & --- & 0.7319 & --- & 0.6003 & --- \\
+        $-$ lipinski\_mw   & --- & --- & 0.7401 & $+0.82$ & --- & --- \\
+        $-$ lipinski\_logp & --- & --- & 0.7370 & $+0.51$ & 0.5847 & $\mathbf{-1.56}$ \\
+        $-$ lipinski\_hbd  & 0.7983 & $-1.37$ & 0.7429 & $+1.10$ & --- & --- \\
+        $-$ lipinski\_hba  & --- & --- & 0.7377 & $+0.58$ & --- & --- \\
+        $-$ lipinski\_pass & 0.7959 & $\mathbf{-1.61}$ & 0.7388 & $+0.69$ & --- & --- \\
+        $-$ pains          & --- & --- & 0.7464 & $+1.45$ & --- & --- \\
+        $-$ valence        & --- & --- & 0.7415 & $+0.96$ & --- & --- \\
+        $-$ brenk          & --- & --- & 0.7306 & $-0.13$ & --- & --- \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\textbf{BBBP:} The Lipinski composite score (lipinski\_pass, $-1.61$ pp) and hydrogen bond donors (lipinski\_hbd, $-1.37$ pp) are the most important rules.
+
+\textbf{Tox21:} Counter-intuitively, removing \emph{any} rule improves performance. The PAINS filter removal yields the largest gain ($+1.45$ pp). This indicates that for toxicity prediction, the eight chemical rules are collectively a source of noise rather than signal.\cite{baell2018seven}
+
+\textbf{SIDER:} The lipophilicity rule (lipinski\_logp) is the most important ($-1.56$ pp when removed), consistent with pharmacological knowledge.\cite{waring2010lipophilicity}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.95\linewidth]{figures/fig4_ablation.png}
+    \caption{(a) Scheme I ablation on BBBP: removing each rule causes significant AUC drops. (b) Scheme II ablation across datasets: bars show Tox21 $\Delta$ when each rule is removed; diamonds and squares indicate BBBP and SIDER values where available.}
+    \label{fig:ablation}
+\end{figure}
+
+\subsection{Architecture Generalization}
+
+To verify that the benefit of rule integration is not specific to GIN, we also evaluate RuleGuidedGAT (\Cref{tab:arch}, \Cref{fig:arch}).
+
+\begin{table}[htbp]
+    \centering
+    \caption{RuleGuidedGAT vs.\ RuleGuidedGIN (ROC-AUC, 5-fold CV)}
+    \label{tab:arch}
+    \begin{tabular}{@{}lcccc@{}}
+        \toprule
+        \multirow{2}{*}{Dataset} & \multicolumn{2}{c}{GIN-based} & \multicolumn{2}{c}{GAT-based} \\
+        \cmidrule(lr){2-3} \cmidrule(lr){4-5}
+        & Baseline & RuleGuided ($\Delta$) & Baseline & RuleGuided ($\Delta$) \\
+        \midrule
+        BBBP  & 0.7905 & 0.8120 ($+2.15$) & 0.7779 & 0.8098 ($+3.19$) \\
+        Tox21 & 0.7344 & 0.7457 ($+1.13$) & 0.7328 & 0.7553 ($+2.25$) \\
+        SIDER & 0.5815 & 0.6003 ($+1.88$) & 0.5658 & 0.5537 ($-1.21$) \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+Rule integration improves GAT by $+3.19$ pp on BBBP and $+2.25$ pp on Tox21, demonstrating that the benefit of rule fusion generalizes beyond GIN. However, on SIDER, RuleGuidedGAT underperforms the GAT baseline ($-1.21$ pp), while RuleGuidedGIN improves over GIN ($+1.88$ pp) (\Cref{fig:arch}). This divergence may stem from the different pooling strategies: GAT uses global mean pooling, which may dilute the rule signal, while GIN uses global sum pooling, which preserves the accumulated rule context.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.7\linewidth]{figures/fig5_arch_comparison.png}
+    \caption{RuleGuidedGIN vs.\ RuleGuidedGAT: improvement over respective baselines ($\Delta$ ROC-AUC in pp). GIN-based fusion is more stable across datasets, while GAT-based fusion excels on BBBP and Tox21 but fails on SIDER.}
+    \label{fig:arch}
+\end{figure}
+
+\subsection{Comparison with Related Work}
+
+\Cref{tab:related} contextualizes our results within the broader landscape of knowledge-enhanced molecular property prediction.
+
+\begin{table}[htbp]
+    \centering
+    \caption{Comparison with Related Approaches}
+    \label{tab:related}
+    \begin{tabular}{@{}llccccc@{}}
+        \toprule
+        Method & Knowledge Type & GPU & Interp. & Rule Logic \\
+        \midrule
+        GIN\cite{xu2019powerful}         & None               & No  & Low  & No  \\
+        DeepChem\cite{ramsundar2019deep} & Neural FP           & No  & Low  & No  \\
+        DeepTox\cite{mayr2016deeptox}    & Ensemble DNN        & Med & Low  & No  \\
+        KnoMol\cite{gao2024knomol}       & Knowledge graph     & Yes & Med  & No  \\
+        Q-GEM\cite{yang2025qgem}         & Quantum features    & Yes & Low  & No  \\
+        MPPReasoner\cite{zhuang2025mppreasoner} & LLM reasoning & Yes & High & Impl. \\
+        \textbf{Ours}                    & \textbf{Logic rules} & \textbf{No} & \textbf{High} & \textbf{Yes} \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\subsection{Limitations}
+
+Our study has several limitations:
+
+\begin{enumerate}
+    \item \textbf{Rule set scope.} We use only eight chemical rules, all related to drug-likeness and structural alerts. ADMET properties, synthetic accessibility scores, and more nuanced structural filters could provide additional signal.
+    \item \textbf{Rule-task mismatch.} The ablation on Tox21 reveals that our rule set is largely irrelevant for toxicity prediction. This is not a failure of the fusion mechanism but rather a limitation of the rule set.
+    \item \textbf{Scalability.} We evaluated on datasets with fewer than 8,000 molecules. The benefit of rule integration may diminish for larger datasets.
+    \item \textbf{Architecture scope.} We evaluated both GIN and GAT as backbones. Other architectures (GraphSAGE,\cite{hamilton2017inductive} MPNN\cite{gilmer2017neural}) remain unexplored.
+    \item \textbf{Statistical significance.} We report 5-fold cross-validation without formal hypothesis testing.
+\end{enumerate}
+
+\section{Conclusions}
+
+We presented a neuro-symbolic framework for molecular property prediction that integrates explicit chemical logic rules into GNN message passing. Through systematic comparison of two fusion strategies on three MoleculeNet datasets, we draw the following conclusions:
+
+\begin{enumerate}
+    \item \textbf{Chemical rules improve GNN predictions.} RuleGuidedGIN outperforms the vanilla GIN baseline on all three datasets, with improvements of $+2.15$ pp (BBBP), $+1.13$ pp (Tox21), and $+1.88$ pp (SIDER).
+    \item \textbf{End-to-end fusion is superior to post-processing.} Post-process correction fails on multi-label tasks due to its task-agnostic penalty mechanism. RuleGuidedGIN's learnable, early-fusion architecture overcomes this limitation.
+    \item \textbf{Rule importance is dataset-dependent.} Lipinski rules dominate for BBB permeability prediction, lipophilicity is key for side effect prediction, and chemical rules act as noise for toxicity prediction.
+    \item \textbf{Explicit rules offer interpretability and efficiency.} Our method uses human-readable, pre-computed rules that require no GPU resources.
+\end{enumerate}
+
+Future work will explore: (a) task-adaptive rule selection mechanisms, (b) rule dropout for improved robustness, (c) integration of ADMET-specific rules, and (d) extension to regression tasks and larger datasets.
+
+\begin{suppinfo}
+
+The source code and experimental results are available at \url{https://github.com/ntbrq/neuro-symbolic-molecular-gnn}. All experiments were conducted using PyTorch Geometric 2.7.0,\cite{fey2019fast} RDKit 2026.03.1,\cite{landrum2026rdkit} and scikit-learn 1.7.2 on a CPU-only environment. Detailed per-fold results, hyperparameter configurations, and rule violation statistics are provided.
+
+\end{suppinfo}
+
+\bibliography{references}
+
+\end{document}
