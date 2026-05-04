@@ -315,7 +315,7 @@ Table 11 contextualizes our results within the broader landscape of knowledge-en
 | DeepTox²⁸ | None (ensemble DNN) | Medium | Low | No |
 | KnoMol¹⁸ | Knowledge graph embedding | High (GPU) | Medium | No |
 | Q-GEM¹⁹ | Quantum chemistry features | High (GPU + QC) | Low | No |
-| MPPReasoner²⁰ | LLM reasoning | High (7B model) | High | Implicit |
+| MPPReasoner¹⁷ | LLM reasoning | High (7B model) | High | Implicit |
 | **RuleGuidedGIN (ours)** | **Explicit logic rules** | **Low (CPU only)** | **High** | **Yes** |
 
 Most knowledge-enhanced approaches require GPU computation for knowledge graph embedding, quantum chemistry calculation, or LLM inference. Our approach uses pre-computed binary rules that require only RDKit and negligible CPU time. This makes our method accessible to resource-constrained research environments. Uniquely among the compared methods, our approach operates at the *rule level* — each rule corresponds to a named chemical concept (e.g., "hydrogen bond donors ≤ 5"), providing direct interpretability.
@@ -390,17 +390,17 @@ The source code and experimental results are available at [repository URL to be 
 
 (14) Mao, H.; et al. Neuro-symbolic AI: An emerging class of AI workloads and their characterization. *arXiv preprint* arXiv:2109.06139, **2021**.
 
-(15) Nzenwata, I. J. Neuro-symbolic AI systems: A survey of recent advances and applications. *arXiv preprint*, **2025**.
+(15) Nzenwata, U. J.; Ayankoya, F. Y.; Kuyoro, S. O.; Edwin, E. Neuro-Symbolic AI in Database Systems: A Systematic Review of Query Processing, Knowledge Graph Reasoning, Data Storage and Integration. *Asian J. Res. Comput. Sci.* **2025**, *18* (12), 1–19. DOI: 10.9734/ajrcos/2025/v18i12787
 
-(16) Spillo, G.; et al. Neuro-symbolic approaches for knowledge graph embedding with first-order logic rules. *Proc. AAAI Conf. Artif. Intell.* **2024**.
+(16) Spillo, G.; Musto, C.; De Gemmis, M.; Lops, P.; Semeraro, G. Recommender systems based on neuro-symbolic knowledge graph embeddings encoding first-order logic rules. *User Model. User-Adapt. Interact.* **2024**, *34* (5), 2039–2083. DOI: 10.1007/s11257-024-09417-x
 
-(17) Zhuang, Z.; et al. MPPReasoner: Reasoning-enhanced large language models for molecular property prediction. *arXiv preprint*, **2025**.
+(17) Zhuang, J.; Shi, Y.; Hou, J.; He, Y.; Ye, M.; Xu, M.; Su, Y.; Zhang, L.; Qian, Y.; Zhang, L.; Ke, G.; Cai, H. Reasoning-Enhanced Large Language Models for Molecular Property Prediction. *arXiv preprint* arXiv:2510.10248, **2025**.
 
-(18) Gao, Z.; et al. KnoMol: Knowledge-enhanced graph transformer for molecular property prediction. *J. Chem. Inf. Model.* **2024**.
+(18) Gao, J.; Shen, Z.; Lu, Y.; Shen, L.; Zhou, B.; Xu, D.; Dai, H.; Xu, L.; Che, J.; Dong, X. KnoMol: A Knowledge-Enhanced Graph Transformer for Molecular Property Prediction. *J. Chem. Inf. Model.* **2024**, *64* (19), 7337–7348. DOI: 10.1021/acs.jcim.4c01092
 
-(19) Yang, Y.; et al. Q-GEM: Quantum and geometry enhanced molecular representation for property prediction. *J. Chem. Inf. Model.* **2025**.
+(19) Yang, Y.; et al. Q-GEM: Quantum Chemistry Knowledge Fusion Geometry-Enhanced Molecular Representation for Property Prediction. *Adv. Sci.* **2025**, *12* (33), e04867. DOI: 10.1002/advs.202504867
 
-(20) Zhuang, Z.; et al. MPPReasoner: Reasoning-enhanced large language models for molecular property prediction. *arXiv preprint*, **2025**.
+(20) Sonsare, P.; Khedgaonkar, R.; Singh, K.; Agrawal, P. Advancing molecular property prediction for environmental fate using graph neural networks: A comparative analysis. *Chemom. Intell. Lab. Syst.* **2025**, *268*, 105581. DOI: 10.1016/j.chemolab.2025.105581
 
 (21) Fey, M.; Lenssen, J. E. Fast graph representation learning with PyTorch Geometric. *ICLR Workshop on Representation Learning on Graphs and Manifolds* **2019**.
 
